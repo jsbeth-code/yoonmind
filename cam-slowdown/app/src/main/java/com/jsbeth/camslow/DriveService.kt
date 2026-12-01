@@ -853,7 +853,7 @@ class DriveService : Service(), LocationListener {
             // 감시 중에 테슬라를 연결·켜도 따라가도록 늘 돈다(꺼져 있거나 연결 전이면 checkTesla가 건너뜀)
             main.postDelayed(teslaPoll, 3_000)
             // v0.16.13 처음 확인에 차가 자는 중·실패면 2분을 기다리지 않고 15초·30초·1분 뒤 다시(목적지를 받거나 차가 응답하면 그만)
-            teslaFirstOk = false
+            teslaFirstOk = false; teslaLastFailed = false
             val seq = ++teslaStartSeq
             for (ms in longArrayOf(15_000, 30_000, 60_000)) main.postDelayed({
                 if (DriveState.running && seq == teslaStartSeq && !teslaFirstOk && Prefs.teslaPoll(this) != TeslaPoll.MANUAL) checkTesla(quick = true)
@@ -929,6 +929,17 @@ class DriveService : Service(), LocationListener {
     /** v0.16.13 감시 시작 뒤 차가 처음 응답했는지(빠른 재확인을 멈춤) */
     private var teslaFirstOk = false
     private var teslaStartSeq = 0
+    /** v0.16.19 마지막 테슬라 확인이 실패(차가 자는 중·통신 실패)였는지 */
+    private var teslaLastFailed = false
+
+    /** v0.16.19 카카오가 (다시) 붙음 = 인터넷이 들어옴 — 테슬라 목적지를 아직 못 받았거나 마지막 확인이 실패였으면 2분 기다리지 않고 바로 확인 */
+    private fun teslaOnKakaoUp() {
+        if (!DriveState.running || DriveState.simulating) return
+        if (Prefs.teslaPoll(this) == TeslaPoll.MANUAL || !Prefs.teslaFollow(this) || !TeslaLink.connected(this)) return
+        if (teslaFirstOk && !teslaLastFailed) return
+        DriveState.log("카카오 연결됨(인터넷) — 테슬라 목적지 바로 확인")
+        checkTesla(quick = true)
+    }
     /** v0.16.18 같은 좌표를 무시했다는 기록을 2분마다 되풀이하지 않게 */
     private var teslaIgnoreNote: String? = null
 
@@ -943,6 +954,7 @@ class DriveService : Service(), LocationListener {
                 is TeslaDest.Reply.Error -> "실패 — ${r.message}"
             })
             if (r is TeslaDest.Reply.Online) teslaFirstOk = true
+            teslaLastFailed = r !is TeslaDest.Reply.Online
             // 시작 직후 빠른 재확인의 실패는 간격 늘리기(2회 5분·3회 10분)에 세지 않는다
             if (!quick || r is TeslaDest.Reply.Online) teslaMiss = if (r is TeslaDest.Reply.Online) 0 else teslaMiss + 1
             when (r) {
@@ -1032,8 +1044,9 @@ class DriveService : Service(), LocationListener {
                 val prev = kakaoLive
                 // v0.13.3: 짧은 끊김(신호 대기·잠깐)은 기록만, 30초 넘게 이어질 때만 말한다. 다시 연결도 말했던 때만.
                 when {
-                    live && prev == null -> { DriveState.log("카카오 연결 — 카카오로 판단"); outputs.say("카카오 연결됨") }
+                    live && prev == null -> { DriveState.log("카카오 연결 — 카카오로 판단"); outputs.say("카카오 연결됨"); teslaOnKakaoUp() }
                     live && prev == false -> {
+                        teslaOnKakaoUp()
                         DriveState.log("카카오 다시 연결" + (if (kakaoLostAt > 0) " (${(now - kakaoLostAt) / 1000}초 만)" else ""))
                         if (kakaoLostSaid) outputs.say("카카오 다시 연결됨")
                         kakaoLostAt = 0L; kakaoLostSaid = false
